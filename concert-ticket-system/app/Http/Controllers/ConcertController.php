@@ -24,44 +24,94 @@ class ConcertController extends Controller
     {
         $concert = Concert::with('seats')->findOrFail($id);
         
-        // Organisir kursi berdasarkan baris
+        // Konversi kursi ke struktur array 2 dimensi [baris][kolom]
+        $seatsArray2D = $this->convertToArray2D($concert);
+        
+        // Organisir kursi berdasarkan baris (untuk tampilan)
         $seatsByRow = $concert->seats->groupBy('row_label')->sortKeys();
         
         // Ukur waktu untuk menemukan kursi yang tersedia
         if ($concert->id == 1) {
             // Gunakan pendekatan iteratif untuk Konser 1
             $startTime = microtime(true);
-            $availableSeats = $this->findAvailableSeatsIterative($concert->seats);
+            $availableSeats = $this->findAvailableSeatsIterative($seatsArray2D);
             $endTime = microtime(true);
             $searchMethod = 'Iteratif';
         } else {
             // Gunakan pendekatan rekursif untuk Konser 2
             $startTime = microtime(true);
-            $availableSeats = $this->findAvailableSeatsRecursive($concert->seats->toArray());
+            $availableSeats = $this->findAvailableSeatsRecursive($seatsArray2D);
             $endTime = microtime(true);
             $searchMethod = 'Rekursif';
         }
         
         $executionTime = ($endTime - $startTime) * 1000; // Konversi ke milidetik
         
-        return view('concerts.show', compact('concert', 'seatsByRow', 'availableSeats', 'executionTime', 'searchMethod'));
+        return view('concerts.show', compact('concert', 'seatsByRow', 'availableSeats', 'executionTime', 'searchMethod', 'seatsArray2D'));
+    }
+    
+    /**
+     * Konversi data kursi dari database ke struktur array 2 dimensi
+     * Array 2D berbentuk: $seats[row_index][seat_index]
+     */
+    private function convertToArray2D($concert)
+    {
+        $seatsArray2D = [];
+        $rowLabels = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J'];
+        
+        // Iterasi setiap baris
+        for ($row = 0; $row < $concert->total_rows; $row++) {
+            $rowLabel = $rowLabels[$row];
+            $seatsArray2D[$row] = [];
+            
+            // Iterasi setiap kursi dalam baris
+            for ($seat = 1; $seat <= $concert->seats_per_row; $seat++) {
+                // Cari kursi dari database
+                $seatData = $concert->seats->first(function($s) use ($rowLabel, $seat) {
+                    return $s->row_label === $rowLabel && $s->seat_number == $seat;
+                });
+                
+                if ($seatData) {
+                    $seatsArray2D[$row][$seat - 1] = [
+                        'id' => $seatData->id,
+                        'row_label' => $seatData->row_label,
+                        'seat_number' => $seatData->seat_number,
+                        'is_booked' => $seatData->is_booked,
+                        'booked_by' => $seatData->booked_by,
+                        'seat_code' => $seatData->row_label . $seatData->seat_number
+                    ];
+                }
+            }
+        }
+        
+        return $seatsArray2D;
     }
 
     /**
      * Pendekatan iteratif untuk menemukan kursi yang tersedia (untuk Konser 1)
+     * Menggunakan struktur array 2 dimensi: $seatsArray2D[baris][kolom]
      */
-    private function findAvailableSeatsIterative($seats)
+    private function findAvailableSeatsIterative($seatsArray2D)
     {
         $availableSeats = [];
         
-        foreach ($seats as $seat) {
-            if (!$seat->is_booked) {
-                $availableSeats[] = [
-                    'id' => $seat->id,
-                    'row_label' => $seat->row_label,
-                    'seat_number' => $seat->seat_number,
-                    'seat_code' => $seat->row_label . $seat->seat_number
-                ];
+        // Iterasi melalui setiap baris (dimensi pertama)
+        for ($row = 0; $row < count($seatsArray2D); $row++) {
+            // Iterasi melalui setiap kolom/kursi dalam baris (dimensi kedua)
+            for ($col = 0; $col < count($seatsArray2D[$row]); $col++) {
+                $seat = $seatsArray2D[$row][$col];
+                
+                // Cek apakah kursi tersedia (tidak dipesan)
+                if (!$seat['is_booked']) {
+                    $availableSeats[] = [
+                        'id' => $seat['id'],
+                        'row_label' => $seat['row_label'],
+                        'seat_number' => $seat['seat_number'],
+                        'seat_code' => $seat['seat_code'],
+                        'row_index' => $row,
+                        'col_index' => $col
+                    ];
+                }
             }
         }
         
@@ -70,26 +120,36 @@ class ConcertController extends Controller
 
     /**
      * Pendekatan rekursif untuk menemukan kursi yang tersedia (untuk Konser 2)
+     * Menggunakan struktur array 2 dimensi: $seatsArray2D[baris][kolom]
      */
-    private function findAvailableSeatsRecursive($seats, $index = 0, $availableSeats = [])
+    private function findAvailableSeatsRecursive($seatsArray2D, $row = 0, $col = 0, $availableSeats = [])
     {
-        // Kasus dasar: jika sudah memeriksa semua kursi
-        if ($index >= count($seats)) {
+        // Kasus dasar: jika sudah memeriksa semua baris
+        if ($row >= count($seatsArray2D)) {
             return $availableSeats;
         }
         
+        // Kasus dasar: jika sudah memeriksa semua kolom di baris ini, lanjut ke baris berikutnya
+        if ($col >= count($seatsArray2D[$row])) {
+            return $this->findAvailableSeatsRecursive($seatsArray2D, $row + 1, 0, $availableSeats);
+        }
+        
+        $seat = $seatsArray2D[$row][$col];
+        
         // Jika kursi saat ini tidak terpesan, tambahkan ke daftar kursi tersedia
-        if (!$seats[$index]['is_booked']) {
+        if (!$seat['is_booked']) {
             $availableSeats[] = [
-                'id' => $seats[$index]['id'],
-                'row_label' => $seats[$index]['row_label'],
-                'seat_number' => $seats[$index]['seat_number'],
-                'seat_code' => $seats[$index]['row_label'] . $seats[$index]['seat_number']
+                'id' => $seat['id'],
+                'row_label' => $seat['row_label'],
+                'seat_number' => $seat['seat_number'],
+                'seat_code' => $seat['seat_code'],
+                'row_index' => $row,
+                'col_index' => $col
             ];
         }
         
-        // Panggilan rekursif untuk kursi berikutnya
-        return $this->findAvailableSeatsRecursive($seats, $index + 1, $availableSeats);
+        // Panggilan rekursif untuk kolom berikutnya dalam baris yang sama
+        return $this->findAvailableSeatsRecursive($seatsArray2D, $row, $col + 1, $availableSeats);
     }
 
     /**
